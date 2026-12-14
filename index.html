@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta http-equiv="Cache-Control" content="no-cache,no-store,must-revalidate">
+<title>玉キリン◎ホームランダービー</title>
+<style>
+  html,body{margin:0;width:100%;height:100%;background:#222;overflow:hidden;-webkit-user-select:none;user-select:none}
+  #w{display:flex;justify-content:center;align-items:center;width:100%;height:100%}
+  canvas{background:#4caf50;display:block}
+</style>
+</head>
+<body>
+<div id="w"><canvas id="c" width="400" height="600"></canvas></div>
+<script>
+window.onpageshow=function(e){if(e.persisted)location.reload(true)};
+var c=document.getElementById('c'),ctx=c.getContext('2d'),st='WAIT',left=10,hr=0,msg='タップ / スペースで開始',col='#fff',pType='',dist=0,swingT=0,judged=false,swung=false,shakeT=0;
+var b={x:200,y:150,z:0,vx:0,vy:0,vz:0,ax:0,ay:0,rot:0,vrot:0},efs=[],trail=[],trailCol='#fff',batImg=null,ballImg=null,errs=[],lineFlash=0,lineCol='#fff';
+
+var FLIP_BATTER = false;
+
+function loadImg(src,cb){
+  var img=new Image();
+  img.onload=function(){
+    try{
+      var tc=document.createElement('canvas'),w=img.width,h=img.height;tc.width=w;tc.height=h;
+      var t=tc.getContext('2d');t.drawImage(img,0,0);
+      var id=t.getImageData(0,0,w,h),d=id.data,x0=w,y0=h,x1=0,y1=0,ok=0;
+      for(var y=0;y<h;y++)for(var x=0;x<w;x++){
+        var i=(y*w+x)*4;
+        if(d[i]>235&&d[i+1]>235&&d[i+2]>235)d[i+3]=0;
+        else if(d[i+3]>10){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;ok=1}
+      }
+      t.putImageData(id,0,0);if(!ok){cb(img);return}
+      var cw=x1-x0+1,ch=y1-y0+1,fc=document.createElement('canvas');fc.width=cw;fc.height=ch;
+      fc.getContext('2d').drawImage(tc,x0,y0,cw,ch,0,0,cw,ch);cb(fc);
+    }catch(e){cb(img)}
+  };
+  img.onerror=function(){errs.push(src+' が見つかりません')};
+  img.src=location.protocol==='file:'?src:src+'?v='+Date.now();
+}
+loadImg('batter.png',function(r){batImg=r});loadImg('ball.png',function(r){ballImg=r});
+
+function resize(){
+  var w=innerWidth,h=innerHeight,s=Math.min(w/400,h/600);
+  document.getElementById('w').style.height=h+'px';
+  c.style.width=Math.floor(400*s)+'px';c.style.height=Math.floor(600*s)+'px';
+}
+onresize=resize;resize();
+
+function addFx(x,y,hr){
+  var c1=hr?'#ffeb3b':'#fff',c2=hr?'#ff9800':'#aeea00';
+  efs.push({t:0,x:x,y:y,r:8,m:hr?120:75,a:1,c:c1,w:hr?6:4},{t:0,x:x,y:y,r:2,m:hr?85:50,a:.9,c:c2,w:3});
+  for(var i=0,n=hr?24:14;i<n;i++){
+    var ag=6.28/n*i+(Math.random()-.5)*.3,sp=(hr?5:3)+Math.random()*(hr?7:4);
+    efs.push({t:1,x:x,y:y,vx:Math.cos(ag)*sp,vy:Math.sin(ag)*sp,s:(hr?5:3.5)+Math.random()*2,a:1,c:i%2?c2:c1});
+  }
+}
+
+function pitch(){
+  if(left<=0)return;
+  st='PITCH';msg='';dist=0;judged=false;swung=false;trail=[];lineFlash=0;
+  var r=Math.floor(Math.random()*4);
+  pType=['ストレート','スライダー','シュート','フォーク'][r];
+  // 約30%の確率でストライクゾーンを外れるボール球を投げる
+  var isBallPitch = Math.random() < 0.3;
+  var side = Math.random() < 0.5 ? -1 : 1;
+  var baseVx = isBallPitch ? side * 0.65 : (Math.random() - 0.5) * 0.45;
+  b={
+    x:200,y:150,z:0,
+    vx:r===1?-1.4+(isBallPitch?-0.35:0):r===2?1.4+(isBallPitch?0.35:0):baseVx,
+    vy:r===0?8.6:r===3?7.8:6.7,
+    vz:0,
+    ax:r===1?.032:r===2?-.032:0,
+    ay:r===3?-.06:0,
+    rot:0,vrot:r===1?.25:r===2?-.25:.15
+  };
+}
+
+function neckAng(t){
+  var horiz = Math.PI / 2;
+  if(t<=0) return horiz;
+  var p=(18-t)/18;
+  if(p<0.20) return horiz + (p/0.20)*0.30;
+  if(p<0.60) return 1.87 - ((p-0.20)/0.40)*2.05;
+  return -0.18 + ((p-0.60)/0.40)*(horiz + 0.18);
+}
+
+function isVisualInside(x,vy){
+  if(vy>=530)return false;
+  var ratio=Math.min(1,(530-vy)/410);
+  var leftX=200-200*ratio,rightX=200+200*ratio;
+  return x>=leftX&&x<=rightX;
+}
+
+function hit(){
+  if(swingT<6||swingT>14||st!=='PITCH')return;
+  var dy=b.y-505,dx=b.x-200;
+  if(Math.abs(dy)<=30&&Math.abs(dx)<=45){
+    st='HIT';left--;judged=true;trail=[{x:b.x,y:b.y-b.z,z:b.z}];
+    var p=Math.max(.1,1-(Math.abs(dy)/30)*.7-(Math.abs(dx)/45)*.3);
+    b.vx=dy*.28+dx*.15;b.vy=-(7.8+p*9.5);b.vz=5.5+p*8.5;b.vrot=(b.vx>=0?1:-1)*(.35+p*.45);
+    dist=Math.round(Math.sqrt(b.vx*b.vx+b.vy*b.vy)*(b.vz*2/.35)*.23);
+
+    var sx=b.x,sy=b.y,sz=b.z,svz=b.vz,fair=true;
+    for(var f=0;f<45;f++){
+      sx+=b.vx;sy+=b.vy;sz+=svz;svz-=.35;
+      if(sz<0)sz=0;
+      var visY=sy-sz;
+      if(visY<=120||sx<=0||sx>=400){fair=isVisualInside(sx,Math.max(120,visY));break}
+      if(sz===0&&f>5){fair=isVisualInside(sx,sy);break}
+    }
+
+    var isHR=fair&&dist>=115;
+    addFx(b.x,b.y,isHR);shakeT=isHR?10:5;
+    lineFlash=25;lineCol=fair?'#76ff03':'#ff5252';
+
+    if(!fair){msg='FOUL! ('+dist+'m)';col=trailCol='#ff5252'}
+    else if(isHR){hr++;msg='HOMERUN!! '+dist+'m';col=trailCol='#ffeb3b'}
+    else{msg='FAIR! HIT '+dist+'m';col=trailCol='#8bc34a'}
+    setTimeout(next,1800);
+  }
+}
+
+function next(){if(left>0)pitch();else{st='RESULT';msg='終了！記録: '+hr+'本';col='#fff'}}
+
+function input(e){
+  if(e.type==='keydown'&&e.keyCode!==32)return;
+  if(e.cancelable)e.preventDefault();
+  if(st==='WAIT'||st==='RESULT'){left=10;hr=0;pitch()}
+  else if(swingT<=0&&st==='PITCH'){swingT=18;swung=true}
+}
+c.addEventListener('touchstart',input,{passive:false});c.onmousedown=input;onkeydown=input;
+
+function loop(){
+  if(swingT>0){hit();swingT--}
+  if(shakeT>0)shakeT--;
+  if(lineFlash>0)lineFlash--;
+  if(st==='PITCH'){
+    b.vx+=b.ax;b.vy+=b.ay;
+    if(b.ax>0&&b.vx>.45)b.vx=.45;
+    if(b.ax<0&&b.vx<-.45)b.vx=-.45;
+    if(b.vy<3.5)b.vy=3.5;
+    b.x+=b.vx;b.y+=b.vy;b.rot+=b.vrot;
+    if(!judged&&b.y>540){
+      judged=true;
+      // ホームベース(x=200)から左右20px以上外れていて、かつ振っていない場合はボール判定（残り球を減らさない）
+      var isBall = Math.abs(b.x - 200) > 20;
+      if(!swung && isBall){
+        msg='BALL!';col='#4fc3f7';
+      }else{
+        left--;msg='STRIKE...';col='#ff5252';
+      }
+      setTimeout(next,1100);
+    }
+  }else if(st==='HIT'){
+    b.x+=b.vx;b.y+=b.vy;b.z+=b.vz;b.vz-=.35;b.rot+=b.vrot;
+    if(b.z<0){b.z=0;b.vx*=.85;b.vy*=.85;b.vrot*=.85;if(b.vy>0)b.vy=0}
+    trail.push({x:b.x,y:b.y-b.z,z:b.z});
+    if(trail.length>24)trail.shift();
+  }
+
+  ctx.save();
+  if(shakeT>0)ctx.translate((Math.random()-.5)*shakeT*1.4,(Math.random()-.5)*shakeT*1.4);
+  ctx.clearRect(-10,-10,420,620);
+
+  ctx.fillStyle='#56b85a';
+  ctx.beginPath();ctx.moveTo(200,530);ctx.lineTo(0,120);ctx.lineTo(400,120);ctx.closePath();ctx.fill();
+
+  ctx.fillStyle='#2e7d32';ctx.fillRect(0,0,400,120);
+  ctx.fillStyle='#ffeb3b';ctx.fillRect(0,116,400,4);
+
+  ctx.strokeStyle=lineFlash>0?lineCol:'#fff';
+  ctx.lineWidth=lineFlash>0?5:3;
+  ctx.beginPath();ctx.moveTo(200,530);ctx.lineTo(0,120);ctx.moveTo(200,530);ctx.lineTo(400,120);ctx.stroke();
+
+  ctx.fillStyle='#ffeb3b';ctx.fillRect(0,70,5,50);ctx.fillRect(395,70,5,50);
+
+  ctx.fillStyle='#d7ccc8';ctx.beginPath();ctx.arc(200,150,15,0,6.28);ctx.arc(200,520,35,0,6.28);ctx.fill();
+  // ストライクゾーンの目安枠（ホームベース上の白い枠）
+  ctx.strokeStyle='rgba(255,255,255,.45)';ctx.strokeRect(180,492,40,36);
+
+  var ang=neckAng(swingT),str=swingT>0?1+Math.sin(((18-swingT)/18)*3.14)*.12:1;
+  ctx.save();
+  ctx.translate(85,520);
+  ctx.rotate(ang);
+  if(FLIP_BATTER)ctx.scale(-1,1);
+  if(batImg){
+    var bh=140*str,bw=140*(batImg.width/batImg.height);
+    ctx.drawImage(batImg,-bw*.45,-bh,bw,bh);
+  }else{
+    ctx.fillStyle='#ffb74d';ctx.fillRect(-6,-130*str,12,130*str);
+  }
+  ctx.restore();
+
+  if(st==='HIT'&&trail.length>1){
+    ctx.lineCap='round';
+    for(var k=1;k<trail.length;k++){
+      var p0=trail[k-1],p1=trail[k],rt=k/trail.length;
+      ctx.save();ctx.globalAlpha=rt*.75;ctx.strokeStyle=trailCol;
+      ctx.lineWidth=(4+p1.z*.12)*rt;
+      ctx.beginPath();ctx.moveTo(p0.x,p0.y);ctx.lineTo(p1.x,p1.y);ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  if((st==='PITCH'||st==='HIT')&&b.y<620){
+    ctx.fillStyle='rgba(0,0,0,.3)';ctx.beginPath();ctx.arc(b.x,b.y,8,0,6.28);ctx.fill();
+    if(ballImg){
+      var sz=28+b.z*.45,asp=ballImg.width/ballImg.height,dw=asp>=1?sz:sz*asp,dh=asp>=1?sz/asp:sz;
+      ctx.save();ctx.translate(b.x,b.y-b.z);ctx.rotate(b.rot);ctx.drawImage(ballImg,-dw/2,-dh/2,dw,dh);ctx.restore();
+    }else{ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(b.x,b.y-b.z,6+b.z*.15,0,6.28);ctx.fill()}
+  }
+
+  for(var i=efs.length-1;i>=0;i--){
+    var e=efs[i];ctx.save();ctx.globalAlpha=e.a;
+    if(!e.t){ctx.strokeStyle=e.c;ctx.lineWidth=e.w*e.a;ctx.beginPath();ctx.arc(e.x,e.y,e.r,0,6.28);ctx.stroke();e.r+=(e.m-e.r)*.22;e.a-=.045}
+    else{ctx.fillStyle=e.c;ctx.beginPath();ctx.arc(e.x,e.y,e.s*e.a,0,6.28);ctx.fill();e.x+=e.vx;e.y+=e.vy;e.vx*=.92;e.vy*=.92;e.a-=.04}
+    ctx.restore();if(e.a<=0)efs.splice(i,1);
+  }
+  ctx.restore();
+
+  ctx.fillStyle='rgba(0,0,0,.6)';ctx.fillRect(10,10,185,82);
+  ctx.fillStyle='#fff';ctx.font='bold 16px sans-serif';
+  ctx.fillText('残り: '+left+'球  HR: '+hr+'本',20,33);
+  ctx.fillText('球種: '+(pType||'-'),20,57);
+  ctx.fillText('飛距離: '+(dist?dist+'m':'-'),20,81);
+  ctx.fillStyle='#ffeb3b';ctx.font='bold 13px sans-serif';
+  for(var j=0;j<errs.length;j++)ctx.fillText('⚠ '+errs[j],10,112+j*18);
+  if(msg){
+    ctx.fillStyle=col;ctx.font='bold 24px sans-serif';ctx.textAlign='center';ctx.fillText(msg,200,300);
+    if(st==='RESULT'){ctx.font='bold 16px sans-serif';ctx.fillText('タップで再挑戦',200,335)}
+    ctx.textAlign='left';
+  }
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
